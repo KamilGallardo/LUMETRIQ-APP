@@ -175,6 +175,8 @@ h3{font-size:16px;margin:0 0 10px}
 .pick{display:flex;gap:6px;flex-wrap:wrap}
 .pick button{background:var(--bg);border:1px solid var(--line);color:var(--sub);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600}
 .pick button.on{border-color:var(--acc);color:var(--txt);background:rgba(255,196,4,.08)}
+.pick button:disabled{opacity:.3;cursor:not-allowed}
+.mcard .btn:disabled{background:var(--card2);color:var(--dim);box-shadow:none;cursor:not-allowed;font-size:14px}
 .pick button.col{width:30px;height:30px;padding:0;border-radius:50%;border:2px solid transparent}
 .pick button.col.on{border-color:#fff;box-shadow:0 0 12px currentColor}
 .saved{display:flex;flex-direction:column;gap:6px;margin-top:12px}
@@ -285,6 +287,8 @@ footer code{font-family:var(--mono);color:var(--sub)}
       <div class="pill" id="pillBroker"><i></i><span>Broker…</span></div>
       <div class="pill" id="pillPod"><i></i><span>Pod sin señal</span></div>
       <button class="demo-btn" id="demoBtn" onclick="toggleDemo()">Modo demo</button>
+      <select id="demoPods" class="demo-btn" style="display:none;background:var(--card)" onchange="setDemoPods(+this.value)" title="Pods simulados">
+        <option value="1">1 pod</option><option value="2">2 pods</option><option value="3">3 pods</option><option value="4">4 pods</option></select>
     </div>
   </header>
 
@@ -379,7 +383,7 @@ footer code{font-family:var(--mono);color:var(--sub)}
           <label>Golpes <select id="luzN"><option>10</option><option selected>20</option><option>30</option><option>50</option></select></label>
           <label>Tiempo <select id="luzT"><option value="1500">1.5 s</option><option value="2000" selected>2 s</option><option value="3000">3 s</option></select></label>
         </div>
-        <button class="btn btn-go" onclick="playLuz()">▶ Jugar</button>
+        <button class="btn btn-go" id="btnLuz" onclick="playLuz()">▶ Jugar</button>
       </div>
       <div class="mcard">
         <div class="dots"><i class="c"></i><i class="r"></i><i class="w"></i><i></i></div>
@@ -391,7 +395,7 @@ footer code{font-family:var(--mono);color:var(--sub)}
         <div class="mcfg">
           <label>Golpes por alumno <select id="vsN"><option>3</option><option selected>5</option><option>8</option><option>10</option></select></label>
         </div>
-        <button class="btn btn-go" onclick="playTodos()">▶ Jugar</button>
+        <button class="btn btn-go" id="btnTodos" onclick="playTodos()">▶ Jugar</button>
       </div>
       <div class="mcard">
         <div class="dots"><svg viewBox="0 0 300 96"><path d="M52 70 Q150 110 248 70" fill="none" stroke="#5b6476" stroke-width="3" stroke-dasharray="7 7"/></svg><i class="c"></i><i></i><i></i><i class="cd"></i></div>
@@ -401,7 +405,7 @@ footer code{font-family:var(--mono);color:var(--sub)}
           <label>Golpes <select id="dirN"><option>10</option><option selected>16</option><option>24</option></select></label>
           <label>Tiempo <select id="dirT"><option value="2000">2 s</option><option value="3000" selected>3 s</option><option value="4000">4 s</option></select></label>
         </div>
-        <button class="btn btn-go" onclick="playDireccion()">▶ Jugar</button>
+        <button class="btn btn-go" id="btnDir" onclick="playDireccion()">▶ Jugar</button>
       </div>
       <div class="mcard wide">
         <div class="wide-in">
@@ -433,7 +437,7 @@ footer code{font-family:var(--mono);color:var(--sub)}
             </div>
             <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
               <button class="btn-sm" onclick="saveCustom()">💾 Guardar rutina</button>
-              <button class="btn btn-go" style="flex:1;padding:11px;font-size:15px" onclick="playCustom(readCustom())">▶ Probar ahora</button>
+              <button class="btn btn-go" id="btnCustom" style="flex:1;padding:11px;font-size:15px" onclick="playCustom(readCustom())">▶ Probar ahora</button>
             </div>
           </div>
         </div>
@@ -518,11 +522,13 @@ footer code{font-family:var(--mono);color:var(--sub)}
 /* =====================================================================
    CONFIGURACIÓN (igual que el firmware lumetriq_mqtt.ino)
    ===================================================================== */
-const MQTT_HOST = "broker.emqx.io";
+const MQTT_HOST = "broker.emqx.io";           // mismo broker que el pod (el pod usa 1883; la web, wss 8084)
 const MQTT_PORT = 8084;                       // WebSocket seguro (wss)
-const BASE      = "KAMILOVSKY/lumetriq";      // MQTT_BASE en el firmware
-const T = { cmd:BASE+"/cmd", inicio:BASE+"/inicio", luz:BASE+"/luz", golpe:BASE+"/golpe",
-            fin:BASE+"/fin", estado:BASE+"/estado", ranking:BASE+"/ranking" };
+const TOPICO    = "xiao/boton";               // MQTT_TOPICO en el firmware: TODO va y viene por aquí
+// Cada mensaje de LUMETRIQ es un JSON con "t" = tipo (ver mqtt_lumetriq.h)
+const T = { inicio:"inicio", luz:"luz", golpe:"golpe", fin:"fin", hola:"hola", vivo:"vivo", adios:"adios",
+            ranking:"ranking", pideRanking:"pide_ranking" };
+const SALUDO = "eh todo bien bro";
 const TIEMPO_MAX_MS = 3000;                   // SIMON_TIEMPO_MAX_MS en simon_luces.h
 const COLORES = { AZUL:"#3d7bff", ROJO:"#ff3b4e", MORADO:"#a04dff", VERDE:"#3ddc84", AMARILLO:"#ffc404", CIAN:"#22e1ff", BLANCO:"#ffffff" };
 // Letras que entiende el pod (simon_luces.h): X O S de los combos y V A C W para los modos de clase
@@ -663,40 +669,63 @@ function connect(){
   client.onMessageArrived = m => { try { onMsg(m.destinationName, m.payloadString); } catch(e){ console.warn("Mensaje raro", m.destinationName, e); } };
   setPill("pillBroker","warn","Conectando…");
   client.connect({ useSSL:true, timeout:6, keepAliveInterval:30,
-    onSuccess:()=>{ connected=true; setPill("pillBroker","on","Broker conectado"); client.subscribe(BASE+"/#"); sendCmd("PING", true); },
+    onSuccess:()=>{ connected=true; setPill("pillBroker","on","Broker conectado"); client.subscribe(TOPICO);
+      send({ t:"quien" });                           // cada pod prendido contesta "vivo"
+      if (shareOn) send({ t:T.pideRanking, de:webId }); },
     onFailure:e=>{ connected=false; setPill("pillBroker","off","Sin broker"); console.error(e.errorMessage); setTimeout(connect, 4000); } });
 }
-function publish(topic, payload, retained=false){
+const webId = "web" + Math.random().toString(16).slice(2,6);
+function publish(topic, payload){
   if (!connected) return false;
-  const m = new Paho.MQTT.Message(payload); m.destinationName = topic; m.retained = retained; m.qos = 0;
+  const m = new Paho.MQTT.Message(payload); m.destinationName = topic; m.retained = false; m.qos = 0;
   client.send(m); return true;
 }
+function send(obj){ return publish(TOPICO, JSON.stringify(obj)); }
+// Comando a un pod ("para": su ID) o a todos ("para":"*")
 function sendCmd(c, quiet, pod){
   if (demo){ simCmd(c, pod); return true; }
-  if (!publish(pod ? `${BASE}/${pod}/cmd` : T.cmd, c)){ if(!quiet) toast("Sin conexión al broker. Prueba el modo demo."); return false; }
+  if (!send({ t:"cmd", para: pod || "*", cmd:c, de:webId })){ if(!quiet) toast("Sin conexión al broker. Prueba el modo demo."); return false; }
   return true;
 }
+// Todo llega por el mismo tópico: se queda solo con los JSON de LUMETRIQ (ignora "Macarena", etc.)
 function onMsg(topic, txt){
-  if (topic === T.ranking){ mergeShared(txt); return; }
-  if (topic === T.cmd || topic.endsWith("/cmd")) return;
   let d; try { d = JSON.parse(txt); } catch(e){ return; }
-  if (d.pod) seenPod(d.pod, topic !== T.estado || !!d.online);
-  if (topic === T.estado){ podStatus(d); return; }
-  lastPodMsg = Date.now(); podStatus({online:1, _keep:true});
+  if (!d || typeof d !== "object" || typeof d.t !== "string") return;
+  const kind = d.t;
+  if (kind === T.ranking){ if (d.de !== webId) mergeShared(d); return; }
+  if (kind === T.pideRanking){ if (d.de !== webId && shareOn) setTimeout(publishShared, 300 + Math.random()*1500); return; }
+  if (!d.pod) return;                                   // "cmd", "ok", "quien": son de las páginas
+  if (kind === T.adios){ seenPod(d.pod, false); toast(`${d.pod} se desconectó`); podStatus({}); return; }
+  seenPod(d.pod, true);
+  if (kind === T.hola || kind === T.vivo){
+    // Pod recién prendido (o que aún no recibe respuesta): se le contesta para que parpadee en azul
+    if (!+d.enlazado){ saludarPod(d.pod); }
+    podStatus(d); return;
+  }
+  lastPodMsg = Date.now(); podStatus({_keep:true});
+  topic = kind;
   if (orq && orqMsg(topic, d)) return;
   if (topic === T.inicio) onInicio(d);
   else if (topic === T.luz) onLuz(d);
   else if (topic === T.golpe) onGolpe(d);
   else if (topic === T.fin) onFin(d);
 }
+const saludados = {};
+function saludarPod(pod){
+  if (Date.now() - (saludados[pod]||0) < 3000) return;     // no repetir mientras llega el siguiente "hola"
+  saludados[pod] = Date.now();
+  if (demo) simCmd("__OK__", pod); else send({ t:"ok", para:pod, msg:SALUDO, de:webId });
+  toast(`🟦 ${pod} conectado: "${SALUDO}"`);
+}
 function podStatus(d){
   if (!d._keep) lastPodMsg = Date.now();
-  const n = podList(true).length;
+  const n = podList().length;
   podOnline = n > 0;
   if (d._keep && $("pillPod").classList.contains("on")) return;
-  setPill("pillPod", podOnline ? "on" : "off", podOnline ? (n>1 ? `${n} pods en línea` : `Pod ${podList(true)[0]} en línea${d.rssi?` · ${d.rssi} dBm`:""}`) : "Pod apagado");
+  setPill("pillPod", podOnline ? "on" : "off", podOnline ? (n>1 ? `${n} pods en línea` : `Pod ${podList()[0]} en línea${d.rssi?` · ${d.rssi} dBm`:""}`) : "Ningún pod en línea");
+  renderPodsUI();
 }
-setInterval(()=>{ if (!demo && podOnline && Date.now()-lastPodMsg > 25000) { podOnline=false; setPill("pillPod","warn","Pod sin señal"); } }, 5000);
+setInterval(()=>podStatus({}), 5000);   // los pods que dejan de mandar "vivo" salen de la lista
 
 /* =====================================================================
    RONDA EN VIVO
@@ -706,6 +735,7 @@ function start(){
   $("roundResult").style.display = "none"; $("podStrip").style.display = "none";
   if (!me) { toast("Primero elige o agrega al jugador"); $("newPlayer").focus(); return; }
   if (mode==="COMBO" && !queue.length){ toast("Elige un combo en la pestaña Combos"); tab("combos"); return; }
+  if (!podsOk(1)) return;
   const tag = tagName(me);
   run = { modo:mode, jugador:me, tag, combos:[], pasos:[], adelantados:0, nivel:0, t0:Date.now(), routine: mode==="COMBO"?routineName:mode };
   qIdx = 0; clearFeed();
@@ -818,7 +848,7 @@ function finishRun(motivo){
   records.unshift(rec);
   if (records.length > 400) records.length = 400;
   lsSet(LS.rec, records);
-  publishShared();
+  publishShared([rec]);
   const after = rankOf(rec.jugador);
   celebrate(rec, prevBest, before, after);
   renderPlayers(); renderCombos(); renderRival(); renderRanking(); renderHistory();
@@ -970,17 +1000,20 @@ function challenge(){
   if (target && target.jugador!==me) toast(`Objetivo: ${CAT[cat].fmt(target)} de ${target.jugador}`);
 }
 
-/* Ranking compartido: mensaje retenido en BASE/ranking con los últimos registros */
-function toggleShare(){ shareOn=!shareOn; lsSet(LS.share, shareOn); $("shareSw").classList.toggle("on",shareOn); if (shareOn) publishShared(); }
-function publishShared(){
+/* Ranking compartido entre páginas, por el mismo tópico */
+function toggleShare(){ shareOn=!shareOn; lsSet(LS.share, shareOn); $("shareSw").classList.toggle("on",shareOn); if (shareOn){ publishShared(); send({ t:T.pideRanking, de:webId }); } }
+// Ranking compartido: va por el mismo tópico en lotes chicos (4 registros por mensaje),
+// sin "retained" para no pisar lo que otros dejan ahí. Una página nueva pide "pide_ranking"
+// y las demás le mandan lo que tienen.
+function publishShared(soloNuevos){
   if (!shareOn || demo || !connected) return;
-  const top = records.filter(r=>!r.demo).slice(0,150);
-  publish(T.ranking, JSON.stringify({ v:1, records:top }), true);
+  const lista = (soloNuevos || records.filter(r=>!r.demo).slice(0,60)).filter(r=>!r.demo);
+  for (let i=0;i<lista.length;i+=4) send({ t:T.ranking, de:webId, recs:lista.slice(i,i+4) });
 }
-function mergeShared(txt){
+function mergeShared(d){
   if (!shareOn) return;
-  let d; try { d = JSON.parse(txt); } catch(e){ return; }
-  if (!d || !Array.isArray(d.records)) return;
+  if (!d || !Array.isArray(d.recs)) return;
+  d.records = d.recs;
   const ids = new Set(records.map(r=>r.id)), remoteIds = new Set();
   let nuevos = 0;
   d.records.forEach(r=>{
@@ -988,8 +1021,8 @@ function mergeShared(txt){
     remoteIds.add(r.id);
     if (ids.has(r.id)) return;
     const j = cleanName(r.jugador); if (!j) return;
-    records.push({ id:r.id.slice(0,24), ts:+r.ts||0, jugador:j, modo:["COMBO","SIMON","LIBRE"].includes(r.modo)?r.modo:"COMBO",
-      combo:String(r.combo||"").replace(/[^XOS+A-Z]/g,"").slice(0,40), rutina:cleanName(r.rutina)||"", reac:+r.reac||0, mejor:+r.mejor||0,
+    records.push({ id:r.id.slice(0,24), ts:+r.ts||0, jugador:j, modo:["COMBO","SIMON","LIBRE","LUZ","TODOS","DIRECCION","CUSTOM"].includes(r.modo)?r.modo:"COMBO",
+      combo:String(r.combo||"").replace(/[^A-Z+]/g,"").slice(0,40), rutina:cleanName(r.rutina)||"", reac:+r.reac||0, mejor:+r.mejor||0,
       fmax:+r.fmax||0, fprom:+r.fprom||0, golpes:+r.golpes||0, fallos:+r.fallos||0, adelantados:+r.adelantados||0, nivel:+r.nivel||0, pts:+r.pts||0 });
     nuevos++;
   });
@@ -998,8 +1031,6 @@ function mergeShared(txt){
     records.forEach(r=>{ if(!r.demo && !players.includes(r.jugador)) players.push(r.jugador); }); lsSet(LS.players, players);
     renderPlayers(); renderCombos(); renderRival(); renderRanking(); renderHistory();
   }
-  // Si yo tengo registros que el retenido no tiene, lo vuelvo a publicar con todo junto
-  if (records.some(r=>!r.demo && !remoteIds.has(r.id) && records.indexOf(r)<150)) setTimeout(publishShared, 500 + Math.random()*1500);
 }
 
 
@@ -1012,26 +1043,38 @@ function seenPod(id, online){
   if (online) pods[id] = Date.now(); else delete pods[id];
   renderPodsUI();
 }
-// Pods en línea (vistos en los últimos 30 s). Si no hay ninguno, se asume P1
-function podList(soloVivos){
-  const l = Object.keys(pods).filter(k=>Date.now()-pods[k] < 30000).sort();
-  return l.length || soloVivos ? l : ["P1"];
-}
+// Pods en línea: los que mandaron "hola"/"vivo" (o cualquier evento) en los últimos 25 s.
+// Cada pod manda "vivo" cada 10 s; si se apaga, el broker avisa con "adios".
+function podList(){ return Object.keys(pods).filter(k=>Date.now()-pods[k] < 25000).sort(); }
+// Cuántos pods pide cada modo
+const PODS_MIN = { LUZ:1, TODOS:1, DIRECCION:2 };
 function renderPodsUI(){
-  const l = podList(true);
-  if ($("podsInfo")) $("podsInfo").innerHTML = l.length ? `Pods en línea: <b style="color:var(--txt)">${l.map(esc).join(" · ")}</b>` : "Ningún pod en línea (se usa P1)";
-  if ($("cPods") && !$("cPods").dataset.touched && $("cPods").dataset.n !== String(l.length)){
-    // número de pods para el modo del coach
-    $("cPods").innerHTML = [1,2,3,4].map(n=>`<button data-v="${n}" class="${n===Math.min(4,Math.max(1,l.length||1))?"on":""}">${n}</button>`).join("");
-    $("cPods").dataset.n = String(l.length);
+  const l = podList(), n = l.length;
+  if ($("podsInfo")) $("podsInfo").innerHTML = n ? `Pods en línea: <b style="color:var(--txt)">${l.map(esc).join(" · ")}</b>` : `<span style="color:var(--bad)">Ningún pod en línea</span> · prende uno y espera el parpadeo azul`;
+  // Botones de los modos: solo se activan si hay los pods que piden
+  [["btnLuz","LUZ"],["btnTodos","TODOS"],["btnDir","DIRECCION"]].forEach(([id,m])=>{
+    const b = $(id); if (!b) return;
+    const ok = n >= PODS_MIN[m];
+    b.disabled = !ok;
+    b.textContent = ok ? "▶ Jugar" : (n ? `Necesita ${PODS_MIN[m]} pods · hay ${n}` : "Sin pods en línea");
+  });
+  // Modo del coach: no deja elegir más pods de los que hay
+  const cp = $("cPods");
+  if (cp){
+    const sel = +(cp.querySelector("button.on")?.dataset.v || 1);
+    const elegido = Math.max(1, Math.min(sel, n || 1));
+    cp.innerHTML = [1,2,3,4].map(k=>`<button data-v="${k}" class="${k===elegido?"on":""}" ${k>Math.max(n,1)?"disabled title='No hay tantos pods en línea'":""}>${k}</button>`).join("");
   }
+  if ($("btnCustom")){ $("btnCustom").disabled = !n; $("btnCustom").textContent = n ? "▶ Probar ahora" : "Sin pods en línea"; }
+  if ($("savedList")) renderSaved();
+  const go = $("btnGo"); if (go && !demo) go.title = n ? "" : "Ningún pod en línea";
 }
 setInterval(renderPodsUI, 10000);
 
 /* =====================================================================
    MODOS DE CLASE: la web dirige, el pod enciende y mide.
    Cada golpe es un "combo" de UNA letra que se manda al pod que toca
-   (tópico BASE/<pod>/cmd). El pod regresa inicio → luz → golpe → fin.
+   ({"t":"cmd","para":"<pod>"} en xiao/boton). El pod regresa inicio → luz → golpe → fin.
    ===================================================================== */
 let orq = null;
 const MODO_NOMBRE = { LUZ:"Sigue la luz", TODOS:"Todos contra todos", DIRECCION:"Cambio de dirección", CUSTOM:"Modo del coach" };
@@ -1051,11 +1094,14 @@ function renderModes(){
   $("vsPick").innerHTML = players.length ? players.map(n=>`<button class="${vsSel.includes(n)?"on":""}" onclick="toggleVs('${esc(n).replace(/'/g,"&#39;")}')">${esc(n)}</button>`).join("")
     : `<span class="muted">Agrega a los alumnos arriba (Nuevo jugador).</span>`;
   $("vsList").innerHTML = vsSel.map((n,i)=>`<span><i style="background:${COLORES[LETRA_COLOR[LETRAS_CLASE[i]]]}"></i>${esc(n)}</span>`).join("");
-  // Rutinas guardadas
-  const rs = lsGet("lumetriq_rutinas", []);
+  renderSaved();
+}
+// Rutinas guardadas: el ▶ solo se activa si hay los pods que pide la rutina
+function renderSaved(){
+  const rs = lsGet("lumetriq_rutinas", []), n = podList().length;
   $("savedList").innerHTML = rs.length ? rs.map((r,i)=>`<div class="it"><span class="letters" style="display:inline-flex;gap:3px">${r.cols.map(l=>`<i class="L ${l}" style="width:16px;height:16px;font-size:0"></i>`).join("")}</span>
      <div style="flex:1;min-width:0"><b>${esc(r.nombre)}</b><div class="muted" style="font-size:11px">${r.pods} pod${r.pods>1?"s":""} · ${r.n}×${r.rondas} · ${r.tiempoAzar?`🎲 ${(r.tMin/1000).toFixed(1)}–${(r.tMax/1000).toFixed(1)} s`:`${((r.tiempo||2000)/1000).toFixed(1)} s`}</div></div>
-     <button class="btn-sm" onclick="playCustom(lsGet('lumetriq_rutinas',[])[${i}])">▶</button><button class="btn-sm" onclick="delCustom(${i})">✕</button></div>`).join("")
+     <button class="btn-sm" ${r.pods>n?`disabled style="opacity:.35;cursor:not-allowed" title="Pide ${r.pods} pods y hay ${n}"`:""} onclick="playCustom(lsGet('lumetriq_rutinas',[])[${i}])">${r.pods>n?"🔒":"▶"}</button><button class="btn-sm" onclick="delCustom(${i})">✕</button></div>`).join("")
     : `<div class="muted" style="margin-top:4px">Aún no hay rutinas guardadas.</div>`;
 }
 function toggleVs(n){
@@ -1106,24 +1152,31 @@ function seqPods(list, n, orden){
   }
   return out;
 }
+// No deja jugar con más pods de los que están en línea
+function podsOk(min){
+  const n = podList().length;
+  if (n >= min) return true;
+  toast(n ? `Este modo necesita ${min} pods y hay ${n} en línea` : "Ningún pod en línea: prende uno y espera el parpadeo azul");
+  return false;
+}
 function needMe(){ if (!me){ toast("Primero elige o agrega al jugador"); $("newPlayer").focus(); return false; } return true; }
 
 function playLuz(){
-  if (!needMe()) return;
+  if (!needMe() || !podsOk(PODS_MIN.LUZ)) return;
   const n = +$("luzN").value, pl = podList();
   startOrq({ modo:"LUZ", nombre:"Sigue la luz", tiempo:+$("luzT").value, espera:[0,250], rondas:1, descanso:0, pods:pl,
              build:()=>seqPods(pl, n, "azar").map(p=>({ pod:p, letra:"C", jugador:me })) });
 }
 function playDireccion(){
-  if (!needMe()) return;
+  if (!needMe() || !podsOk(PODS_MIN.DIRECCION)) return;
   const n = +$("dirN").value, pl = podList();
-  const ext = pl.length > 1 ? [pl[0], pl[pl.length-1]] : [pl[0]];
-  if (ext.length===1) toast("Con un pod se juega en el mismo. Pon dos pods en extremos opuestos.");
+  const ext = [pl[0], pl[pl.length-1]];          // los dos de los extremos
   startOrq({ modo:"DIRECCION", nombre:"Cambio de dirección", tiempo:+$("dirT").value, espera:[400,900], rondas:1, descanso:0, pods:ext,
              build:()=>Array.from({length:n},(_,i)=>({ pod:ext[i%ext.length], letra: i%2 ? "W" : "C", jugador:me })) });
 }
 function playTodos(){
   if (vsSel.length < 2) return toast("Elige al menos 2 alumnos");
+  if (!podsOk(PODS_MIN.TODOS)) return;
   const n = +$("vsN").value, pl = podList();
   const quien = vsSel.map((j,i)=>({ jugador:j, letra:LETRAS_CLASE[i] }));
   startOrq({ modo:"TODOS", nombre:"Todos contra todos", tiempo:2500, espera:[500,1500], rondas:1, descanso:0, pods:pl, quien,
@@ -1140,13 +1193,8 @@ function playTodos(){
              } });
 }
 function playCustom(r){
-  if (!r || !needMe()) return;
-  let pl = podList();
-  if (pl.length < r.pods){
-    if (demo) pl = DEMO_PODS.slice(0, r.pods);
-    else toast(`La rutina pide ${r.pods} pods y hay ${pl.length} en línea: se usan los que hay`);
-  }
-  pl = pl.slice(0, r.pods);
+  if (!r || !needMe() || !podsOk(r.pods)) return;
+  const pl = podList().slice(0, r.pods);
   const tiempo = r.tiempoAzar ? [Math.min(r.tMin,r.tMax), Math.max(r.tMin,r.tMax)] : (r.tiempo || 2000);
   startOrq({ modo:"CUSTOM", nombre:r.nombre, tiempo, espera: r.espera || [300,1200], rondas:r.rondas, descanso:r.descanso, pods:pl,
              build:()=>{ const ps = seqPods(pl, r.n, r.orden); return ps.map((p,i)=>({ pod:p, letra: r.orden==="azar" ? rnd(r.cols) : r.cols[i % r.cols.length], jugador:me })); } });
@@ -1272,7 +1320,7 @@ function finishOrq(silencioso){
   const yo = nuevos.find(r=>r.jugador===me);
   const pb = yo ? personalBest(yo) : null, before = yo ? rankOf(me) : null;
   records.unshift(...nuevos); if (records.length > 400) records.length = 400;
-  lsSet(LS.rec, records); publishShared();
+  lsSet(LS.rec, records); publishShared(nuevos);
   $("podState").innerHTML = `🎉 ${esc(o.nombre)} terminado`; setPodText("✓");
   if (o.modo==="TODOS"){
     // Ranking de la ronda: gana quien más puntos hizo
@@ -1333,12 +1381,15 @@ function clearMine(){
 let sim = { sesion:0, timers:[], simonLargo:4, tiempo:TIEMPO_MAX_MS, tMin:TIEMPO_MAX_MS, espMin:500, espMax:1500 };
 function simClear(){ sim.timers.forEach(clearTimeout); sim.timers=[]; }
 function simAt(ms, fn){ sim.timers.push(setTimeout(fn, ms)); }
-function simEmit(topic, obj){ onMsg(topic, JSON.stringify(Object.assign({pod:"P1"}, obj))); }
-const DEMO_PODS = ["P1","P2","P3","P4"];
+// Simula lo que publicaría el pod en xiao/boton
+function simEmit(tipo, obj){ onMsg(TOPICO, JSON.stringify(Object.assign({ t:tipo, pod:"P1" }, obj))); }
+let DEMO_PODS = ["P1"];                 // cuántos pods simula el demo (selector junto al botón)
+const simEnlazado = {};
 function simCmd(c, pod){
   const [cmdRaw, tag=""] = c.split("@"); const cmd = cmdRaw.trim().toUpperCase();
   if (cmd==="PARAR"){ simClear(); return; }
-  if (cmd==="PING"){ DEMO_PODS.forEach(p=>simEmit(T.estado, {pod:p, online:1, rssi:-50-Math.round(Math.random()*15)})); return; }
+  if (cmd==="PING"){ DEMO_PODS.forEach(p=>simEmit(simEnlazado[p] ? T.vivo : T.hola, {pod:p, enlazado: simEnlazado[p]?1:0, rssi:-50-Math.round(Math.random()*15)})); return; }
+  if (cmdRaw==="__OK__"){ simEnlazado[pod] = true; return; }   // el pod simulado "parpadea" y queda enlazado
   if (cmd.startsWith("TIEMPO")){
     const [a,b] = cmd.slice(6).trim().split(/\s+/).map(Number), cl = v => Math.min(10000, Math.max(300, v||3000));
     sim.tMin = cl(a); sim.tiempo = cl(isNaN(b) ? a : b); if (sim.tMin > sim.tiempo) [sim.tMin, sim.tiempo] = [sim.tiempo, sim.tMin];
@@ -1391,14 +1442,19 @@ function simonPreview(d){
   const cols = d._cols || [];
   cols.forEach((c,i)=>{ simAt(i*600, ()=>lightLeds(COLORES[c])); simAt(i*600+450, ()=>lightLeds(null)); });
 }
+function setDemoPods(n){
+  DEMO_PODS.forEach(p=>{ delete pods[p]; delete simEnlazado[p]; });
+  DEMO_PODS = ["P1","P2","P3","P4"].slice(0, n);
+  simCmd("PING"); podStatus({}); renderPodsUI();
+}
 function toggleDemo(){
   demo = !demo;
   $("demoBtn").classList.toggle("on", demo);
   $("demoBtn").textContent = demo ? "Demo activo ✕" : "Modo demo";
   if (demo){
-    seedDemo(); simCmd("PING"); clearInterval(sim.ping); sim.ping = setInterval(()=>simCmd("PING"), 10000);
+    seedDemo(); $("demoPods").style.display = ""; setDemoPods(+$("demoPods").value || 1); clearInterval(sim.ping); sim.ping = setInterval(()=>simCmd("PING"), 10000);
     toast("Modo demo: el pod está simulado. Nada se manda al broker.");
-  } else { simClear(); clearInterval(sim.ping); if (orq) stopOrq(true); DEMO_PODS.forEach(p=>delete pods[p]); setPill("pillPod", "off", "Pod sin señal"); podOnline=false; }
+  } else { simClear(); clearInterval(sim.ping); if (orq) stopOrq(true); DEMO_PODS.forEach(p=>{ delete pods[p]; delete simEnlazado[p]; }); $("demoPods").style.display = "none"; podStatus({}); if (connected) send({ t:"quien" }); }
   renderPodsUI();
   renderAll();
 }
@@ -1439,7 +1495,7 @@ function confeti(){
    ARRANQUE
    ===================================================================== */
 function renderAll(){ renderPlayers(); renderCombos(); if (!orq) renderRival(); renderRanking(); renderHistory(); renderModes(); }
-$("ftTopic").textContent = `${MQTT_HOST}:${MQTT_PORT} · ${BASE}/#`;
+$("ftTopic").textContent = `${MQTT_HOST}:${MQTT_PORT} · ${TOPICO}`;
 $("shareSw").classList.toggle("on", shareOn);
 buildLeds(); renderSlots(); setupCustomForm(); renderPodsUI(); updateSelLabel(); renderAll();
 if (new URLSearchParams(location.search).has("demo")) toggleDemo();
